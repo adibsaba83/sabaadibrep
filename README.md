@@ -4209,4 +4209,1375 @@ public class DisasterRecoveryManager {
 }
 
 ----------------
+LocalizedGreeter
+
+package com.example.i18n;
+
+import java.text.MessageFormat;
+import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
+import java.util.ResourceBundle;
+
+/** All user-facing text lives in messages*.properties; adding a language means adding a file. */
+public class Greeter {
+    private static final String BUNDLE = "messages";
+    private static final ResourceBundle.Control NO_DEFAULT_LOCALE_FALLBACK =
+            ResourceBundle.Control.getNoFallbackControl(List.of("java.properties"));
+
+    private final Locale locale;
+    private final ResourceBundle messages;
+
+    public Greeter(Locale locale) {
+        this.locale = Objects.requireNonNull(locale, "locale");
+        this.messages = ResourceBundle.getBundle(BUNDLE, locale, NO_DEFAULT_LOCALE_FALLBACK);
+    }
+
+    public String welcome(String name) {
+        return format("welcome", name);
+    }
+
+    public String cartSummary(int items, long totalRial) {
+        return format("cart.summary", items, totalRial);
+    }
+
+    private String format(String key, Object... args) {
+        return new MessageFormat(messages.getString(key), locale).format(args);
+    }
+}
+package com.example.i18n;
+
+import java.util.Locale;
+
+public class Main {
+    public static void main(String[] args) {
+        for (Locale locale : new Locale[] {Locale.ENGLISH, Locale.forLanguageTag("fa"), Locale.GERMAN}) {
+            Greeter greeter = new Greeter(locale);
+            System.out.println(greeter.welcome("Sara"));
+            System.out.println(greeter.cartSummary(0, 0));
+            System.out.println(greeter.cartSummary(1, 12_500));
+            System.out.println(greeter.cartSummary(3, 1_250_000));
+        }
+    }
+}
+package com.example.i18n;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.util.Locale;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+class GreeterTest {
+
+    private static final Locale FA = Locale.forLanguageTag("fa");
+    private Locale originalDefault;
+
+    @BeforeEach
+    void rememberDefault() {
+        originalDefault = Locale.getDefault();
+    }
+
+    @AfterEach
+    void restoreDefault() {
+        Locale.setDefault(originalDefault);
+    }
+
+    @Test
+    void welcomesInEnglish() {
+        assertEquals("Welcome, Sara!", new Greeter(Locale.ENGLISH).welcome("Sara"));
+    }
+
+    @Test
+    void welcomesInPersian() {
+        assertEquals("خوش آمدید، سارا!", new Greeter(FA).welcome("سارا"));
+    }
+
+    @Test
+    void englishCartUsesPluralRulesAndGrouping() {
+        Greeter greeter = new Greeter(Locale.ENGLISH);
+        assertEquals("Your cart is empty", greeter.cartSummary(0, 0));
+        assertEquals("Your cart: 1 item, total 12,500 IRR", greeter.cartSummary(1, 12_500));
+        assertEquals("Your cart: 3 items, total 1,250,000 IRR", greeter.cartSummary(3, 1_250_000));
+    }
+
+    @Test
+    void persianCartUsesPersianDigitsAndSeparator() {
+        Greeter greeter = new Greeter(FA);
+        assertEquals("سبد شما خالی است", greeter.cartSummary(0, 0));
+        assertEquals("سبد شما: ۳ کالا، مجموع ۱۲٬۵۰۰ ریال", greeter.cartSummary(3, 12_500));
+    }
+
+    @Test
+    void unsupportedLocaleFallsBackToEnglishEvenWhenJvmDefaultIsPersian() {
+        Locale.setDefault(FA);
+        assertEquals("Welcome, Hans!", new Greeter(Locale.GERMAN).welcome("Hans"));
+    }
+
+    @Test
+    void rejectsNullLocale() {
+        assertThrows(NullPointerException.class, () -> new Greeter(null));
+    }
+}
+welcome=Welcome, {0}!
+cart.summary={0,choice,0#Your cart is empty|1#Your cart: 1 item, total {1,number,integer} IRR|1<Your cart: {0,number,integer} items, total {1,number,integer} IRR}
+welcome=خوش آمدید، {0}!
+cart.summary={0,choice,0#سبد شما خالی است|0<سبد شما: {0,number,integer} کالا، مجموع {1,number,integer} ریال}
+------------
+TtlLruCache
+package com.example.cache;
+
+import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.LongSupplier;
+
+/** Thread-safe LRU cache with time-to-live. get and put are O(1). */
+public class LruCache<K, V> {
+
+    private record Entry<V>(V value, long expiresAt) {
+    }
+
+    private final long ttlMillis;
+    private final LongSupplier nowMillis;
+    private final Map<K, Entry<V>> entries;
+    private final ReentrantLock lock = new ReentrantLock();
+    private long hits;
+    private long misses;
+
+    public LruCache(int capacity, Duration ttl, LongSupplier nowMillis) {
+        if (capacity <= 0) {
+            throw new IllegalArgumentException("capacity must be positive");
+        }
+        if (ttl == null || ttl.isZero() || ttl.isNegative()) {
+            throw new IllegalArgumentException("ttl must be positive");
+        }
+        this.ttlMillis = ttl.toMillis();
+        this.nowMillis = Objects.requireNonNull(nowMillis, "nowMillis");
+        this.entries = new LinkedHashMap<>(16, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<K, Entry<V>> eldest) {
+                return size() > capacity;
+            }
+        };
+    }
+
+    public void put(K key, V value) {
+        Objects.requireNonNull(key, "key");
+        Objects.requireNonNull(value, "value");
+        long expiresAt = nowMillis.getAsLong() + ttlMillis;
+        lock.lock();
+        try {
+            entries.put(key, new Entry<>(value, expiresAt));
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    public Optional<V> get(K key) {
+        long now = nowMillis.getAsLong();
+        lock.lock();
+        try {
+            Entry<V> entry = entries.get(key);
+            if (entry != null && now >= entry.expiresAt()) {
+                entries.remove(key);
+                entry = null;
+            }
+            if (entry == null) {
+                misses++;
+                return Optional.empty();
+            }
+            hits++;
+            return Optional.of(entry.value());
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    public int size() {
+        lock.lock();
+        try {
+            return entries.size();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    public long hits() {
+        lock.lock();
+        try {
+            return hits;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    public long misses() {
+        lock.lock();
+        try {
+            return misses;
+        } finally {
+            lock.unlock();
+        }
+    }
+}
+package com.example.cache;
+
+import java.time.Duration;
+
+public class Main {
+    public static void main(String[] args) {
+        LruCache<Integer, String> cache = new LruCache<>(50_000, Duration.ofMinutes(5), System::currentTimeMillis);
+        long start = System.nanoTime();
+        for (int i = 0; i < 100_000; i++) {
+            cache.put(i, "value-" + i);
+            cache.get(i / 2);
+        }
+        System.out.printf("size=%d hits=%d misses=%d time=%d ms%n",
+                cache.size(), cache.hits(), cache.misses(), (System.nanoTime() - start) / 1_000_000);
+    }
+}
+package com.example.cache;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.time.Duration;
+import java.util.Optional;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
+import java.util.ArrayList;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+
+class LruCacheTest {
+
+    private long now = 0;
+
+    private LruCache<String, Integer> cache(int capacity) {
+        return new LruCache<>(capacity, Duration.ofSeconds(1), () -> now);
+    }
+
+    @Test
+    void evictsLeastRecentlyUsedEntry() {
+        LruCache<String, Integer> cache = cache(2);
+        cache.put("a", 1);
+        cache.put("b", 2);
+        cache.get("a");
+        cache.put("c", 3);
+        assertEquals(Optional.of(1), cache.get("a"));
+        assertEquals(Optional.empty(), cache.get("b"), "b was the least recently used");
+        assertEquals(Optional.of(3), cache.get("c"));
+        assertEquals(2, cache.size());
+    }
+
+    @Test
+    void updatingAKeyRefreshesValueAndRecency() {
+        LruCache<String, Integer> cache = cache(2);
+        cache.put("a", 1);
+        cache.put("b", 2);
+        cache.put("a", 10);
+        cache.put("c", 3);
+        assertEquals(Optional.of(10), cache.get("a"));
+        assertEquals(Optional.empty(), cache.get("b"));
+    }
+
+    @Test
+    void entriesExpireAfterTtl() {
+        LruCache<String, Integer> cache = cache(10);
+        cache.put("a", 1);
+        now += 999;
+        assertEquals(Optional.of(1), cache.get("a"));
+        now += 1;
+        assertEquals(Optional.empty(), cache.get("a"), "expired at exactly ttl");
+        assertEquals(0, cache.size(), "expired entries are removed");
+    }
+
+    @Test
+    void countsHitsAndMisses() {
+        LruCache<String, Integer> cache = cache(10);
+        cache.put("a", 1);
+        cache.get("a");
+        cache.get("a");
+        cache.get("x");
+        assertEquals(2, cache.hits());
+        assertEquals(1, cache.misses());
+    }
+
+    @Test
+    void rejectsInvalidArguments() {
+        assertThrows(IllegalArgumentException.class, () -> new LruCache<String, Integer>(0, Duration.ofSeconds(1), () -> 0));
+        assertThrows(IllegalArgumentException.class, () -> new LruCache<String, Integer>(1, Duration.ZERO, () -> 0));
+        LruCache<String, Integer> cache = cache(1);
+        assertThrows(NullPointerException.class, () -> cache.put(null, 1));
+        assertThrows(NullPointerException.class, () -> cache.put("a", null));
+    }
+
+    @Test
+    void operationsAreConstantTime() {
+        LruCache<Integer, Integer> cache = new LruCache<>(100_000, Duration.ofMinutes(1), () -> 0);
+        assertTimeoutPreemptively(Duration.ofSeconds(3), () -> {
+            for (int i = 0; i < 300_000; i++) {
+                cache.put(i, i);
+                cache.get(i - 50_000);
+            }
+        });
+        assertEquals(100_000, cache.size());
+    }
+
+    @Test
+    void staysWithinCapacityUnderConcurrentLoad() throws Exception {
+        LruCache<Integer, Integer> cache = new LruCache<>(1_000, Duration.ofMinutes(1), () -> 0);
+        ExecutorService pool = Executors.newFixedThreadPool(8);
+        List<Future<?>> futures = new ArrayList<>();
+        for (int t = 0; t < 8; t++) {
+            futures.add(pool.submit(() -> {
+                for (int i = 0; i < 20_000; i++) {
+                    int key = ThreadLocalRandom.current().nextInt(5_000);
+                    cache.put(key, key);
+                    cache.get(key);
+                }
+            }));
+        }
+        for (Future<?> f : futures) {
+            f.get(10, TimeUnit.SECONDS);
+        }
+        pool.shutdown();
+        assertTrue(cache.size() <= 1_000, "size was " + cache.size());
+        assertEquals(160_000, cache.hits() + cache.misses(), "no lost updates in the statistics");
+    }
+}
+---
+ThreadSafeDataAggregator
+package com.example.aggregator;
+
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.atomic.LongAdder;
+
+/**
+ * Thread-safe, high-throughput aggregator of {@code long} values grouped by a String key.
+ *
+ * <p>Design:
+ * <ul>
+ *   <li>{@link ConcurrentHashMap} keeps the key space safe without a global lock.</li>
+ *   <li>Each key owns a {@link LongAdder}. Under heavy contention on the same key the
+ *       adder spreads updates over several internal cells, so threads rarely collide.
+ *       It also avoids allocating a new boxed {@code Long} on every update.</li>
+ *   <li>{@code computeIfAbsent} creates the adder for a key exactly once, atomically.</li>
+ * </ul>
+ *
+ * <p>All methods may be called concurrently from any number of threads.
+ */
+public class DataAggregator {
+
+    private final ConcurrentMap<String, LongAdder> totals = new ConcurrentHashMap<>();
+
+    /**
+     * Adds {@code value} to the running total of {@code key}.
+     *
+     * @param key   aggregation key, must not be {@code null}
+     * @param value amount to add, may be negative
+     * @throws NullPointerException if {@code key} is {@code null}
+     */
+    public void aggregate(String key, long value) {
+        Objects.requireNonNull(key, "key must not be null");
+        totals.computeIfAbsent(key, k -> new LongAdder()).add(value);
+    }
+
+    /**
+     * Returns the current total of {@code key}, or {@code 0} when the key was never seen.
+     *
+     * @param key aggregation key, must not be {@code null}
+     * @return current total
+     */
+    public long get(String key) {
+        Objects.requireNonNull(key, "key must not be null");
+        LongAdder adder = totals.get(key);
+        return adder == null ? 0L : adder.sum();
+    }
+
+    /**
+     * Returns a snapshot of all totals. The returned map is a detached copy: changing it
+     * does not change the aggregator. While writers are still running, the snapshot is
+     * weakly consistent: keys are read one by one, and each {@link LongAdder#sum()} may miss
+     * updates that happen while it is summing. Once all writers have finished, it is exact.
+     *
+     * @return snapshot of key to total
+     */
+    public Map<String, Long> getAll() {
+        Map<String, Long> snapshot = new HashMap<>(totals.size() * 2);
+        totals.forEach((key, adder) -> snapshot.put(key, adder.sum()));
+        return snapshot;
+    }
+}
+package com.example.aggregator;
+
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
+import java.util.logging.Logger;
+
+/**
+ * Load harness: many threads update the aggregator at the same time, then the grand
+ * total is checked against the expected value (no lost updates).
+ */
+public final class Main {
+
+    private static final Logger LOG = Logger.getLogger(Main.class.getName());
+
+    private static final int THREADS = 20;
+    private static final int ITERATIONS = 100_000;
+    private static final int KEY_COUNT = 10;
+
+    private Main() {
+    }
+
+    public static void main(String[] args) throws InterruptedException {
+        DataAggregator aggregator = new DataAggregator();
+        ExecutorService pool = Executors.newFixedThreadPool(THREADS);
+        long start = System.nanoTime();
+
+        for (int t = 0; t < THREADS; t++) {
+            pool.execute(() -> {
+                // One random generator per thread: no contention on a shared seed.
+                ThreadLocalRandom random = ThreadLocalRandom.current();
+                for (int i = 0; i < ITERATIONS; i++) {
+                    aggregator.aggregate("key" + random.nextInt(KEY_COUNT), 1);
+                }
+            });
+        }
+
+        pool.shutdown();
+        if (!pool.awaitTermination(1, TimeUnit.MINUTES)) {
+            pool.shutdownNow();
+            throw new IllegalStateException("Workers did not finish in time");
+        }
+        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+
+        Map<String, Long> result = aggregator.getAll();
+        long total = result.values().stream().mapToLong(Long::longValue).sum();
+        long expected = (long) THREADS * ITERATIONS;
+
+        LOG.info(() -> "Totals: " + result);
+        LOG.info(() -> "Grand total: " + total + " (expected " + expected + ")"
+                + (total == expected ? " -> OK, no lost updates" : " -> LOST UPDATES"));
+        LOG.info(() -> "Elapsed: " + elapsedMs + " ms");
+    }
+}
+package com.example.aggregator;
+
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class DataAggregatorTest {
+
+    @Test
+    void sumsValuesOfSameKey() {
+        DataAggregator aggregator = new DataAggregator();
+        aggregator.aggregate("a", 5);
+        aggregator.aggregate("a", 7);
+        aggregator.aggregate("b", 1);
+
+        assertEquals(12L, aggregator.get("a"));
+        assertEquals(1L, aggregator.get("b"));
+        assertEquals(Map.of("a", 12L, "b", 1L), aggregator.getAll());
+    }
+
+    @Test
+    void supportsNegativeValues() {
+        DataAggregator aggregator = new DataAggregator();
+        aggregator.aggregate("a", 10);
+        aggregator.aggregate("a", -4);
+
+        assertEquals(6L, aggregator.get("a"));
+    }
+
+    @Test
+    void unknownKeyIsZeroAndEmptyAggregatorHasNoKeys() {
+        DataAggregator aggregator = new DataAggregator();
+
+        assertEquals(0L, aggregator.get("missing"));
+        assertTrue(aggregator.getAll().isEmpty());
+    }
+
+    @Test
+    void nullKeyIsRejected() {
+        DataAggregator aggregator = new DataAggregator();
+
+        assertThrows(NullPointerException.class, () -> aggregator.aggregate(null, 1));
+        assertThrows(NullPointerException.class, () -> aggregator.get(null));
+    }
+
+    @Test
+    void getAllReturnsDetachedSnapshot() {
+        DataAggregator aggregator = new DataAggregator();
+        aggregator.aggregate("a", 1);
+
+        Map<String, Long> snapshot = aggregator.getAll();
+        snapshot.put("a", 999L);
+        snapshot.put("x", 5L);
+
+        assertEquals(1L, aggregator.get("a"));
+        assertEquals(0L, aggregator.get("x"));
+    }
+
+    @Test
+    void concurrentUpdatesLoseNothing() throws Exception {
+        DataAggregator aggregator = new DataAggregator();
+        int threads = 32;
+        int perThread = 50_000;
+        int keys = 4; // few keys = hot keys = maximum contention
+
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        CountDownLatch ready = new CountDownLatch(threads);
+        CountDownLatch go = new CountDownLatch(1);
+        List<Future<?>> futures = new ArrayList<>();
+        try {
+            for (int t = 0; t < threads; t++) {
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    go.await(); // start all threads at the same moment
+                    for (int i = 0; i < perThread; i++) {
+                        aggregator.aggregate("key" + (i % keys), 1);
+                    }
+                    return null;
+                }));
+            }
+            assertTrue(ready.await(10, TimeUnit.SECONDS), "threads did not start");
+            go.countDown();
+            for (Future<?> future : futures) {
+                future.get(60, TimeUnit.SECONDS); // rethrows any worker failure
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+
+        long expectedPerKey = (long) threads * perThread / keys;
+        for (int k = 0; k < keys; k++) {
+            assertEquals(expectedPerKey, aggregator.get("key" + k), "lost update on key" + k);
+        }
+        long total = aggregator.getAll().values().stream().mapToLong(Long::longValue).sum();
+        assertEquals((long) threads * perThread, total);
+    }
+
+    @Test
+    void concurrentFirstUseOfNewKeysLosesNothing() throws Exception {
+        DataAggregator aggregator = new DataAggregator();
+        int threads = 16;
+        int keys = 20_000; // every key is created while all threads race for it
+
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        CountDownLatch ready = new CountDownLatch(threads);
+        CountDownLatch go = new CountDownLatch(1);
+        List<Future<?>> futures = new ArrayList<>();
+        try {
+            for (int t = 0; t < threads; t++) {
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    go.await();
+                    for (int k = 0; k < keys; k++) {
+                        aggregator.aggregate("new" + k, 1);
+                    }
+                    return null;
+                }));
+            }
+            assertTrue(ready.await(10, TimeUnit.SECONDS), "threads did not start");
+            go.countDown();
+            for (Future<?> future : futures) {
+                future.get(60, TimeUnit.SECONDS);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+
+        Map<String, Long> all = aggregator.getAll();
+        assertEquals(keys, all.size());
+        for (int k = 0; k < keys; k++) {
+            assertEquals(threads, all.get("new" + k), "lost update on new" + k);
+        }
+    }
+
+    @Test
+    void readersCanRunWhileWritersAreActive() throws Exception {
+        DataAggregator aggregator = new DataAggregator();
+        int writers = 8;
+        int perWriter = 20_000;
+
+        ExecutorService pool = Executors.newFixedThreadPool(writers + 1);
+        try {
+            List<Future<?>> futures = new ArrayList<>();
+            for (int w = 0; w < writers; w++) {
+                futures.add(pool.submit(() -> {
+                    for (int i = 0; i < perWriter; i++) {
+                        aggregator.aggregate("k", 1);
+                    }
+                }));
+            }
+            // A reader takes snapshots in parallel: values must never go backwards.
+            Future<?> reader = pool.submit(() -> {
+                long previous = 0;
+                for (int i = 0; i < 1_000; i++) {
+                    long current = aggregator.getAll().getOrDefault("k", 0L);
+                    assertTrue(current >= previous, "total went backwards");
+                    previous = current;
+                }
+            });
+            for (Future<?> future : futures) {
+                future.get(60, TimeUnit.SECONDS);
+            }
+            reader.get(60, TimeUnit.SECONDS);
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertEquals((long) writers * perWriter, aggregator.get("k"));
+    }
+
+    @Test
+    void mainRunsWithoutError() {
+        assertDoesNotThrow(() -> Main.main(new String[0]));
+    }
+}
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <groupId>com.example</groupId>
+    <artifactId>ThreadSafeDataAggregator</artifactId>
+    <version>1.0-SNAPSHOT</version>
+    <properties>
+        <maven.compiler.source>21</maven.compiler.source>
+        <maven.compiler.target>21</maven.compiler.target>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <junit.version>5.10.2</junit.version>
+        <!-- SonarQube reads coverage from this JaCoCo XML report -->
+        <sonar.coverage.jacoco.xmlReportPaths>${project.build.directory}/site/jacoco/jacoco.xml</sonar.coverage.jacoco.xmlReportPaths>
+    </properties>
+
+    <dependencies>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <version>${junit.version}</version>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>3.2.5</version>
+            </plugin>
+            <plugin>
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>exec-maven-plugin</artifactId>
+                <version>3.1.1</version>
+                <configuration>
+                    <mainClass>com.example.aggregator.Main</mainClass>
+                </configuration>
+            </plugin>
+            <plugin>
+                <groupId>org.jacoco</groupId>
+                <artifactId>jacoco-maven-plugin</artifactId>
+                <version>0.8.14</version>
+                <executions>
+                    <execution>
+                        <id>prepare-agent</id>
+                        <goals>
+                            <goal>prepare-agent</goal>
+                        </goals>
+                    </execution>
+                    <execution>
+                        <id>report</id>
+                        <phase>verify</phase>
+                        <goals>
+                            <goal>report</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
+</project>
+-----------
+ratelimiter
+package com.example.ratelimit;
+
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+public class Main {
+    public static void main(String[] args) throws InterruptedException {
+        RateLimiter limiter = new RateLimiter(1_000, 0, TimeSource.system());
+        AtomicInteger allowed = new AtomicInteger();
+        try (ExecutorService pool = Executors.newFixedThreadPool(8)) {
+            for (int i = 0; i < 4_000; i++) {
+                pool.submit(() -> {
+                    if (limiter.tryAcquire("client-1")) {
+                        allowed.incrementAndGet();
+                    }
+                });
+            }
+            pool.shutdown();
+            pool.awaitTermination(10, TimeUnit.SECONDS);
+        }
+        System.out.println("Allowed (expected 1000): " + allowed.get());
+    }
+}
+package com.example.ratelimit;
+
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * Thread-safe per-client token bucket. Each client gets its own bucket and its own lock,
+ * so different clients never contend with each other.
+ */
+public class RateLimiter {
+    private static final double NANOS_PER_SECOND = 1_000_000_000.0;
+
+    private final int capacity;
+    private final double refillPerSecond;
+    private final TimeSource time;
+    private final Map<String, Bucket> buckets = new ConcurrentHashMap<>();
+
+    public RateLimiter(int capacity, double refillPerSecond, TimeSource time) {
+        if (capacity <= 0) {
+            throw new IllegalArgumentException("capacity must be positive");
+        }
+        if (!Double.isFinite(refillPerSecond) || refillPerSecond < 0) { // rejects NaN and infinity too
+            throw new IllegalArgumentException("refillPerSecond must be a finite, non-negative number");
+        }
+        this.capacity = capacity;
+        this.refillPerSecond = refillPerSecond;
+        this.time = Objects.requireNonNull(time, "time");
+    }
+
+    public boolean tryAcquire(String clientId) {
+        Objects.requireNonNull(clientId, "clientId");
+        Bucket bucket = buckets.computeIfAbsent(clientId, id -> new Bucket(capacity, time.nanos()));
+        return bucket.tryTake(time.nanos());
+    }
+
+    private final class Bucket {
+        private double tokens;
+        private long lastRefillNanos;
+
+        Bucket(double tokens, long now) {
+            this.tokens = tokens;
+            this.lastRefillNanos = now;
+        }
+
+        synchronized boolean tryTake(long now) {
+            long elapsed = now - lastRefillNanos;
+            if (elapsed > 0) {
+                tokens = Math.min(capacity, tokens + elapsed * refillPerSecond / NANOS_PER_SECOND);
+                lastRefillNanos = now;
+            }
+            if (tokens >= 1) {
+                tokens -= 1;
+                return true;
+            }
+            return false;
+        }
+    }
+}
+package com.example.ratelimit;
+
+/** Abstraction over the system clock so tests can control time. */
+@FunctionalInterface
+public interface TimeSource {
+    long nanos();
+
+    static TimeSource system() {
+        return System::nanoTime;
+    }
+}
+----------
+DiscountEngine 
+package com.example.discount;
+
+import java.util.List;
+import java.util.Objects;
+import java.util.ServiceLoader;
+
+/** Applies pricing rules in order. Closed for modification, open for new rules. */
+public class DiscountEngine {
+    private final List<DiscountRule> rules;
+
+    public DiscountEngine(List<DiscountRule> rules) {
+        this.rules = List.copyOf(rules);
+    }
+
+    public static DiscountEngine withDefaultRules() {
+        return new DiscountEngine(List.of(
+                new PercentageForCustomerTypeRule("VIP", 90),
+                new PercentageForCustomerTypeRule("EMPLOYEE", 70),
+                new FixedAmountCouponRule("NOWRUZ", 50_000)));
+    }
+
+    public static DiscountEngine fromServiceLoader() {
+        List<DiscountRule> discovered = ServiceLoader.load(DiscountRule.class).stream()
+                .map(ServiceLoader.Provider::get)
+                .toList();
+        return new DiscountEngine(discovered);
+    }
+
+    public long finalPrice(Order order) {
+        Objects.requireNonNull(order, "order");
+        long price = order.subtotal();
+        for (DiscountRule rule : rules) {
+            if (rule.appliesTo(order)) {
+                price = Math.max(0, rule.apply(order, price));
+            }
+        }
+        return price;
+    }
+}
+package com.example.discount;
+
+/** One pricing rule. Implementations must be stateless so the engine can share them. */
+public interface DiscountRule {
+    boolean appliesTo(Order order);
+
+    long apply(Order order, long currentPrice);
+}
+package com.example.discount;
+
+public class FixedAmountCouponRule implements DiscountRule {
+    private final String couponCode;
+    private final long amount;
+
+    public FixedAmountCouponRule(String couponCode, long amount) {
+        this.couponCode = couponCode;
+        this.amount = amount;
+    }
+
+    @Override
+    public boolean appliesTo(Order order) {
+        return couponCode.equals(order.couponCode());
+    }
+
+    @Override
+    public long apply(Order order, long currentPrice) {
+        return currentPrice - amount;
+    }
+}
+package com.example.discount;
+
+public class Main {
+    public static void main(String[] args) {
+        DiscountEngine engine = DiscountEngine.withDefaultRules();
+        System.out.println(engine.finalPrice(new Order(200_000, "VIP", null, 1)));
+        System.out.println(engine.finalPrice(new Order(100_000, "EMPLOYEE", "NOWRUZ", 2)));
+        System.out.println(engine.finalPrice(new Order(30_000, "REGULAR", "NOWRUZ", 1)));
+    }
+}
+package com.example.discount;
+
+/** Prices are in Rial. couponCode may be null. */
+public record Order(long subtotal, String customerType, String couponCode, int itemCount) {
+}
+package com.example.discount;
+
+public class PercentageForCustomerTypeRule implements DiscountRule {
+    private final String customerType;
+    private final int percentToPay;
+
+    public PercentageForCustomerTypeRule(String customerType, int percentToPay) {
+        this.customerType = customerType;
+        this.percentToPay = percentToPay;
+    }
+
+    @Override
+    public boolean appliesTo(Order order) {
+        return customerType.equals(order.customerType());
+    }
+
+    @Override
+    public long apply(Order order, long currentPrice) {
+        return currentPrice * percentToPay / 100;
+    }
+}
+----------
+PiiMasking
+package com.example.privacy;
+
+enum AccessLevel { FULL, MASKED, NONE }
+package com.example.privacy;
+
+public record CustomerProfile(String username, String fullName, String email, String phone,
+                              String nationalId, String passwordHash) {
+
+    /** Records print every component by default; keep secrets out of logs. */
+    @Override
+    public String toString() {
+        return "CustomerProfile[username=" + username + ", email=" + Masking.email(email) + "]";
+    }
+}
+package com.example.privacy;
+
+public class Main {
+    public static void main(String[] args) {
+        CustomerProfile sara = new CustomerProfile("sara", "Sara Ahmadi", "sara.ahmadi@example.com",
+                "09121234567", "0012345678", "$2a$10$abcdefghijklmnopqrstuv");
+        ProfileService service = new ProfileService();
+        for (Viewer viewer : new Viewer[] {
+                new Viewer("root", Role.ADMIN), new Viewer("help", Role.SUPPORT),
+                new Viewer("sara", Role.USER), new Viewer("reza", Role.USER)}) {
+            System.out.println(viewer.username() + " sees " + service.view(sara, viewer));
+        }
+        System.out.println(service.auditLoginEntry(sara));
+    }
+}
+package com.example.privacy;
+
+public final class Masking {
+    private static final String FULLY_MASKED = "***";
+
+    private Masking() {
+    }
+
+    public static String email(String email) {
+        if (email == null) {
+            return FULLY_MASKED;
+        }
+        int at = email.indexOf('@');
+        if (at < 1 || at == email.length() - 1) {
+            return FULLY_MASKED;
+        }
+        return email.charAt(0) + FULLY_MASKED + email.substring(at);
+    }
+
+    public static String phone(String phone) {
+        if (phone == null || phone.length() < 8) {
+            return FULLY_MASKED;
+        }
+        return phone.substring(0, 4) + FULLY_MASKED + phone.substring(phone.length() - 4);
+    }
+
+    public static String nationalId(String nationalId) {
+        if (nationalId == null || nationalId.length() < 4) {
+            return FULLY_MASKED;
+        }
+        int hidden = nationalId.length() - 4;
+        return "*".repeat(hidden) + nationalId.substring(hidden);
+    }
+}
+package com.example.privacy;
+
+public class ProfileService {
+    private static final String HIDDEN = "hidden";
+
+    public ProfileView view(CustomerProfile profile, Viewer viewer) {
+        return switch (accessLevel(profile, viewer)) {
+            case FULL -> new ProfileView(profile.fullName(), profile.email(), profile.phone(), profile.nationalId());
+            case MASKED -> new ProfileView(profile.fullName(), Masking.email(profile.email()),
+                    Masking.phone(profile.phone()), Masking.nationalId(profile.nationalId()));
+            case NONE -> new ProfileView(profile.fullName(), HIDDEN, HIDDEN, HIDDEN);
+        };
+    }
+
+    public String auditLoginEntry(CustomerProfile profile) {
+        return "LOGIN user=" + profile.username();
+    }
+
+    /** Single place that decides who sees what; anything unknown gets the least access. */
+    private static AccessLevel accessLevel(CustomerProfile profile, Viewer viewer) {
+        if (viewer == null || viewer.role() == null) {
+            throw new SecurityException("authentication required");
+        }
+        if (viewer.role() == Role.ADMIN || viewer.username().equals(profile.username())) {
+            return AccessLevel.FULL;
+        }
+        if (viewer.role() == Role.SUPPORT) {
+            return AccessLevel.MASKED;
+        }
+        return AccessLevel.NONE;
+    }
+}
+----------
+SalesReportResources 
+package com.example.report;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Map;
+import java.util.TreeMap;
+
+/**
+ * Reads every CSV file (header: city,amount) in a directory and sums the amounts.
+ * Files are streamed line by line and always closed; malformed lines are counted, not fatal.
+ */
+public class SalesReport {
+    private static final char BOM = '﻿';
+    private static final String HEADER = "city,amount";
+
+    public Summary summarize(Path directory) throws IOException {
+        if (directory == null || !Files.isDirectory(directory)) {
+            throw new IllegalArgumentException("not a directory: " + directory);
+        }
+        Accumulator acc = new Accumulator();
+        try (DirectoryStream<Path> files = Files.newDirectoryStream(directory, "*.csv")) {
+            for (Path file : files) {
+                if (Files.isRegularFile(file)) {
+                    readFile(file, acc);
+                }
+            }
+        }
+        return new Summary(acc.total, acc.valid, acc.invalid, Map.copyOf(acc.perCity));
+    }
+
+    private static void readFile(Path file, Accumulator acc) throws IOException {
+        try (BufferedReader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+            String line;
+            boolean first = true;
+            while ((line = reader.readLine()) != null) {
+                if (first) {
+                    first = false;
+                    line = stripBom(line);
+                    if (line.trim().equalsIgnoreCase(HEADER)) {
+                        continue;
+                    }
+                }
+                if (!line.isBlank()) {
+                    acc.accept(line);
+                }
+            }
+        }
+    }
+
+    private static String stripBom(String line) {
+        return !line.isEmpty() && line.charAt(0) == BOM ? line.substring(1) : line;
+    }
+
+    private static final class Accumulator {
+        private long total;
+        private int valid;
+        private int invalid;
+        private final Map<String, Long> perCity = new TreeMap<>();
+
+        void accept(String line) {
+            String[] parts = line.split(",", -1);
+            if (parts.length != 2 || parts[0].isBlank()) {
+                invalid++;
+                return;
+            }
+            try {
+                long amount = Long.parseLong(parts[1].trim());
+                String city = parts[0].trim();
+                total += amount;
+                valid++;
+                perCity.merge(city, amount, Long::sum);
+            } catch (NumberFormatException e) {
+                invalid++;
+            }
+        }
+    }
+}
+package com.example.report;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+public class Main {
+    public static void main(String[] args) throws IOException {
+        Path dir = args.length > 0 ? Path.of(args[0]) : Files.createTempDirectory("sales");
+        if (args.length == 0) {
+            Files.writeString(dir.resolve("tehran.csv"), "city,amount\nتهران,1200\nتهران,800\n");
+            Files.writeString(dir.resolve("mashhad.csv"), "city,amount\nمشهد,500\nمشهد,abc\n");
+        }
+        System.out.println(new SalesReport().summarize(dir));
+    }
+}
+--------------
+ScalableRequestCounter
+package com.example;
+
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.LongAdder;
+import java.util.logging.Level;
+import java.util.logging.Logger;
+
+/**
+ * Thread-safe request counter that stays fast under heavy contention.
+ * <p>
+ * {@link LongAdder} spreads concurrent updates over several internal cells,
+ * so many threads can increment at the same time without fighting over one
+ * memory location (unlike a lock or a single {@code AtomicLong}).
+ */
+public class ScalableRequestCounter {
+
+    private static final Logger LOGGER = Logger.getLogger(ScalableRequestCounter.class.getName());
+
+    static final int NUMBER_OF_TASKS = 1_000;
+    static final int INCREMENTS_PER_TASK = 1_000;
+    static final long TIMEOUT_SECONDS = 60;
+
+    private final LongAdder counter = new LongAdder();
+
+    /** Records one request. Safe to call from any number of threads. */
+    public void increment() {
+        counter.increment();
+    }
+
+    /**
+     * Returns the current total. While other threads are still incrementing,
+     * the value is a moment-in-time estimate; once they have finished it is exact.
+     */
+    public long getCounter() {
+        return counter.sum();
+    }
+
+    /**
+     * Simulates a burst of requests: {@code tasks} jobs, each calling
+     * {@link #increment()} {@code incrementsPerTask} times, on a fixed pool.
+     *
+     * @return the counter value after every task has finished
+     * @throws IllegalStateException if the tasks do not finish within {@code timeoutSeconds}
+     * @throws InterruptedException  if the calling thread is interrupted while waiting
+     */
+    public static long simulateLoad(ScalableRequestCounter requestCounter, int tasks, int incrementsPerTask,
+                                    int poolSize, long timeoutSeconds) throws InterruptedException {
+        if (requestCounter == null) {
+            throw new IllegalArgumentException("requestCounter must not be null");
+        }
+        if (tasks < 0 || incrementsPerTask < 0 || poolSize <= 0 || timeoutSeconds <= 0) {
+            throw new IllegalArgumentException("tasks and incrementsPerTask must be >= 0; poolSize and timeoutSeconds must be > 0");
+        }
+        try (ExecutorService executor = Executors.newFixedThreadPool(poolSize)) {
+            for (int i = 0; i < tasks; i++) {
+                executor.execute(() -> incrementMany(requestCounter, incrementsPerTask));
+            }
+            executor.shutdown();
+            if (!executor.awaitTermination(timeoutSeconds, TimeUnit.SECONDS)) {
+                executor.shutdownNow();
+                throw new IllegalStateException("Load simulation did not finish in " + timeoutSeconds + " s");
+            }
+        }
+        return requestCounter.getCounter();
+    }
+
+    private static void incrementMany(ScalableRequestCounter requestCounter, int times) {
+        for (int j = 0; j < times; j++) {
+            requestCounter.increment();
+        }
+    }
+
+    public static void main(String[] args) {
+        int poolSize = Runtime.getRuntime().availableProcessors();
+        try {
+            long total = simulateLoad(new ScalableRequestCounter(), NUMBER_OF_TASKS, INCREMENTS_PER_TASK,
+                    poolSize, TIMEOUT_SECONDS);
+            LOGGER.info(() -> "Final counter value: " + total);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            LOGGER.log(Level.SEVERE, "Interrupted while waiting for the workers", e);
+        }
+    }
+}package com.example;
+
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import org.junit.jupiter.api.Test;
+
+class ScalableRequestCounterTest {
+
+    @Test
+    void newCounterStartsAtZero() {
+        assertEquals(0L, new ScalableRequestCounter().getCounter());
+    }
+
+    @Test
+    void singleThreadIncrementsAreCounted() {
+        ScalableRequestCounter counter = new ScalableRequestCounter();
+        for (int i = 0; i < 5; i++) {
+            counter.increment();
+        }
+        assertEquals(5L, counter.getCounter());
+    }
+
+    @Test
+    void concurrentIncrementsAreNeverLost() throws InterruptedException {
+        ScalableRequestCounter counter = new ScalableRequestCounter();
+        int threads = 16;
+        int incrementsPerThread = 100_000;
+        CountDownLatch startGate = new CountDownLatch(1);
+        CountDownLatch done = new CountDownLatch(threads);
+        List<Thread> workers = new ArrayList<>();
+
+        for (int t = 0; t < threads; t++) {
+            Thread worker = new Thread(() -> {
+                try {
+                    startGate.await(); // all threads start together -> maximum contention
+                    for (int i = 0; i < incrementsPerThread; i++) {
+                        counter.increment();
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    done.countDown();
+                }
+            });
+            workers.add(worker);
+            worker.start();
+        }
+
+        startGate.countDown();
+        done.await();
+        for (Thread worker : workers) {
+            worker.join();
+        }
+
+        assertEquals((long) threads * incrementsPerThread, counter.getCounter());
+    }
+
+    @Test
+    void simulateLoadReturnsExactTotal() throws InterruptedException {
+        ScalableRequestCounter counter = new ScalableRequestCounter();
+        long total = ScalableRequestCounter.simulateLoad(counter, 500, 2_000, 8, 30);
+        assertEquals(1_000_000L, total);
+        assertEquals(total, counter.getCounter());
+    }
+
+    @Test
+    void simulateLoadWithNoTasksLeavesCounterAtZero() throws InterruptedException {
+        assertEquals(0L, ScalableRequestCounter.simulateLoad(new ScalableRequestCounter(), 0, 10, 2, 5));
+    }
+
+    @Test
+    void simulateLoadRejectsInvalidArguments() {
+        ScalableRequestCounter counter = new ScalableRequestCounter();
+        assertThrows(IllegalArgumentException.class, () -> ScalableRequestCounter.simulateLoad(null, 1, 1, 1, 1));
+        assertThrows(IllegalArgumentException.class, () -> ScalableRequestCounter.simulateLoad(counter, -1, 1, 1, 1));
+        assertThrows(IllegalArgumentException.class, () -> ScalableRequestCounter.simulateLoad(counter, 1, -1, 1, 1));
+        assertThrows(IllegalArgumentException.class, () -> ScalableRequestCounter.simulateLoad(counter, 1, 1, 0, 1));
+        assertThrows(IllegalArgumentException.class, () -> ScalableRequestCounter.simulateLoad(counter, 1, 1, 1, 0));
+    }
+
+    @Test
+    void simulateLoadFailsFastOnTimeout() {
+        // A counter whose increment blocks until the worker is interrupted (by shutdownNow).
+        ScalableRequestCounter stuckCounter = new ScalableRequestCounter() {
+            @Override
+            public void increment() {
+                try {
+                    new CountDownLatch(1).await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        };
+        assertThrows(IllegalStateException.class,
+                () -> ScalableRequestCounter.simulateLoad(stuckCounter, 1, 1, 1, 1));
+    }
+
+    @Test
+    void mainRunsTheDemoWithoutErrors() {
+        assertDoesNotThrow(() -> ScalableRequestCounter.main(new String[0]));
+    }
+}
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <groupId>com.example</groupId>
+    <artifactId>ScalableRequestCounter</artifactId>
+    <version>1.0-SNAPSHOT</version>
+
+    <properties>
+        <maven.compiler.source>21</maven.compiler.source>
+        <maven.compiler.target>21</maven.compiler.target>
+        <maven.compiler.release>21</maven.compiler.release>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <junit.version>5.10.2</junit.version>
+    </properties>
+
+    <dependencies>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <version>${junit.version}</version>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>3.2.5</version>
+            </plugin>
+            <!-- Produces target/site/jacoco/jacoco.xml so SonarQube can show coverage -->
+            <plugin>
+                <groupId>org.jacoco</groupId>
+                <artifactId>jacoco-maven-plugin</artifactId>
+                <version>0.8.13</version>
+                <executions>
+                    <execution>
+                        <id>prepare-agent</id>
+                        <goals>
+                            <goal>prepare-agent</goal>
+                        </goals>
+                    </execution>
+                    <execution>
+                        <id>report</id>
+                        <phase>verify</phase>
+                        <goals>
+                            <goal>report</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
+</project>
+------
+
+
 
